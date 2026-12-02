@@ -31,44 +31,99 @@ public class Program
             responseFilePath = args[index];
         }
 
+        string inputFilePath = args[0];
         bool engineInitialized = false;
+        int exitCode = 0;
         try
         {
-            Engine.SetResponseFilePath(responseFilePath);
+            using StreamReader input = OpenInput(inputFilePath);
+            string? line = ReadInputLine(input, inputFilePath);
+            if (line is not null)
+                PrepareOutput(inputFilePath, responseFilePath);
+
             await Engine.Initialize();
             engineInitialized = true;
 
-            using StreamReader input = File.OpenText(args[0]);
-
-            string? line;
-            while ((line = input.ReadLine()) is not null)
+            while (line is not null)
             {
                 var request = ParseRequest(line);
                 Engine.AddRequest(request);
+                line = ReadInputLine(input, inputFilePath);
             }
 
             Engine.ProcessQueue();
-            return 0;
         }
-        catch (IOException exception)
+        catch (WorkloadFileException exception)
         {
-            Console.Error.WriteLine($"Não foi possível ler o arquivo de entrada: {exception.Message}");
-            return 1;
+            Console.Error.WriteLine(exception.Message);
+            exitCode = 1;
         }
-        catch (UnauthorizedAccessException exception)
+        catch (Exception exception)
         {
-            Console.Error.WriteLine($"Não foi possível acessar o arquivo de entrada: {exception.Message}");
-            return 1;
-        }
-        catch (Exception e)
-        {
-            Console.Error.WriteLine(e);
-            return -1;
+            string action = engineInitialized ? "processar o workload na engine" : "inicializar a engine";
+            Console.Error.WriteLine($"Não foi possível {action} '{Engine.DatabaseFileName}'. {exception.Message}");
+            exitCode = 1;
         }
         finally
         {
             if (engineInitialized)
-                await Engine.ShutdownAsync();
+            {
+                try
+                {
+                    await Engine.ShutdownAsync();
+                }
+                catch (Exception exception)
+                {
+                    Console.Error.WriteLine($"Não foi possível salvar e encerrar a engine '{Engine.DatabaseFileName}'. {exception.Message}");
+                    exitCode = 1;
+                }
+            }
+        }
+        return exitCode;
+    }
+
+    private static StreamReader OpenInput(string path)
+    {
+        try
+        {
+            return File.OpenText(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new WorkloadFileException($"Não foi possível abrir o arquivo de entrada '{path}'.", exception);
+        }
+    }
+
+    private static string? ReadInputLine(StreamReader input, string path)
+    {
+        try
+        {
+            return input.ReadLine();
+        }
+        catch (IOException exception)
+        {
+            throw new WorkloadFileException($"Não foi possível ler o arquivo de entrada '{path}'.", exception);
+        }
+    }
+
+    private static void PrepareOutput(string inputFilePath, string responseFilePath)
+    {
+        try
+        {
+            string outputPath = Path.GetFullPath(responseFilePath);
+            StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (string.Equals(outputPath, Path.GetFullPath(inputFilePath), comparison) ||
+                string.Equals(outputPath, Path.GetFullPath(Engine.DatabaseFileName), comparison))
+            {
+                throw new IOException("O arquivo de saída deve ser diferente do arquivo de entrada e da engine");
+            }
+
+            using FileStream output = File.Open(outputPath, FileMode.Append, FileAccess.Write, FileShare.Read);
+            Engine.SetResponseFilePath(outputPath);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new WorkloadFileException($"Não foi possível abrir o arquivo de saída '{responseFilePath}'.", exception);
         }
     }
 
@@ -119,4 +174,9 @@ public class Program
         }
     }   
 
+}
+
+internal sealed class WorkloadFileException(string message, Exception innerException)
+    : IOException($"{message} {innerException.Message}", innerException)
+{
 }

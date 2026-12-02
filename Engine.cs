@@ -56,10 +56,18 @@ public static class Engine
     /// <exception cref="InvalidDataException">Lançada quando o layout do arquivo é inválido.</exception>
     public static async Task Initialize(CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(DatabaseFileName))
-            await CreateDatabaseFileAsync(cancellationToken);
+        try
+        {
+            if (!File.Exists(DatabaseFileName))
+                await CreateDatabaseFileAsync(cancellationToken);
 
-        metadata = await LoadMetadataAsync(cancellationToken);
+            metadata = await LoadMetadataAsync(cancellationToken);
+        }
+        catch
+        {
+            ClosePageFileHandle();
+            throw;
+        }
     }
 
     /// <summary>Salva as tabelas em memória no arquivo e fecha o handle do database.</summary>
@@ -67,7 +75,18 @@ public static class Engine
     /// <exception cref="IOException">Lançada quando as tabelas não podem ser gravadas.</exception>
     public static async Task ShutdownAsync(CancellationToken cancellationToken = default)
     {
-        await SaveTablesAsync(cancellationToken);
+        try
+        {
+            await SaveTablesAsync(cancellationToken);
+        }
+        finally
+        {
+            ClosePageFileHandle();
+        }
+    }
+
+    private static void ClosePageFileHandle()
+    {
         lock (PageFileHandleLock)
         {
             pageFileHandle?.Dispose();
@@ -143,8 +162,16 @@ public static class Engine
     }
 
     private static void AppendResponse(object response)
-    {        
-        File.AppendAllText(responseFilePath, JsonSerializer.Serialize(response, ResponseSerializerOptions) + Environment.NewLine);
+    {
+        string jsonLine = JsonSerializer.Serialize(response, ResponseSerializerOptions) + Environment.NewLine;
+        try
+        {
+            File.AppendAllText(responseFilePath, jsonLine);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new WorkloadFileException($"Não foi possível gravar a resposta no arquivo de saída '{responseFilePath}'.", exception);
+        }
     }
 
     /// <summary>Cria uma página zerada no final do arquivo e retorna seu ID.</summary>
@@ -305,29 +332,36 @@ public static class Engine
         await MetadataLock.WaitAsync(cancellationToken);
         try
         {
-            List<ulong> oldPageTablePages = await ReadTablePageIdsAsync(metadata.pageTablePageId, metadata.pageTableSize, PageTableEntrySize, cancellationToken);
-            int pageTableCapacity = (PageSize - Page.HeaderSize) / PageTableEntrySize;
-            int requiredPageTablePages = Math.Max(1, (int)(((long)metadata.pageTableSize + pageTableCapacity - 1) / pageTableCapacity));
-            while (oldPageTablePages.Count < requiredPageTablePages)
-                oldPageTablePages.Add(await AppendEmptyPageUnsafeAsync(cancellationToken));
-            for (int i = requiredPageTablePages; i < oldPageTablePages.Count; i++)
-                DeletePage(oldPageTablePages[i]);
-            oldPageTablePages = oldPageTablePages.Take(requiredPageTablePages).ToList();
-            await WritePageTableAsync(oldPageTablePages, cancellationToken);
-            metadata.pageTablePageId = oldPageTablePages[0];
+            Metadata persisted = await ReadMetadataHeaderAsync(cancellationToken);
+            List<ulong> pageTablePages = await ReadTablePageIdsAsync(persisted.pageTablePageId, persisted.pageTableSize, PageTableEntrySize, cancellationToken);
+            List<ulong> tombstonePages = await ReadTablePageIdsAsync(persisted.tombstoneTablePageId, persisted.tombstoneTableSize, TombstoneEntrySize, cancellationToken);
 
-            List<ulong> oldTombstonePages = await ReadTablePageIdsAsync(metadata.tombstoneTablePageId, metadata.tombstoneTableSize, TombstoneEntrySize, cancellationToken);
+            int pageTablePageCount = GetRequiredTablePageCount(metadata.pageTableSize, PageTableEntrySize);
+            long tombstoneEntryCount = (long)metadata.tombstoneTableSize + Math.Max(0, pageTablePages.Count - pageTablePageCount);
             int tombstoneCapacity = (PageSize - Page.HeaderSize) / TombstoneEntrySize;
-            int requiredTombstonePages = Math.Max(1, (int)(((long)metadata.tombstoneTableSize + tombstoneCapacity - 1) / tombstoneCapacity));
-            for (int i = requiredTombstonePages; i < oldTombstonePages.Count; i++)
-                DeletePage(oldTombstonePages[i]);
-            requiredTombstonePages = Math.Max(1, (int)(((long)metadata.tombstoneTableSize + tombstoneCapacity - 1) / tombstoneCapacity));
-            while (oldTombstonePages.Count < requiredTombstonePages)
-                oldTombstonePages.Add(await AppendEmptyPageUnsafeAsync(cancellationToken));
-            oldTombstonePages = oldTombstonePages.Take(requiredTombstonePages).ToList();
-            await WriteTombstoneTableAsync(oldTombstonePages, cancellationToken);
-            metadata.tombstoneTablePageId = oldTombstonePages[0];
+            int tombstonePageCount = tombstonePages.Count;
+            // Cada página liberada da própria tabela precisa caber nela como uma nova entrada.
+            while (tombstonePageCount > 1 && tombstoneEntryCount + 1 <= (long)(tombstonePageCount - 1) * tombstoneCapacity)
+            {
+                tombstonePageCount--;
+                tombstoneEntryCount++;
+            }
+            tombstonePageCount = Math.Max(tombstonePageCount, GetRequiredTablePageCount(tombstoneEntryCount, TombstoneEntrySize));
 
+            while (pageTablePages.Count < pageTablePageCount)
+                pageTablePages.Add(await CreateEmptyPageAsync(cancellationToken));
+            while (tombstonePages.Count < tombstonePageCount)
+                tombstonePages.Add(await CreateEmptyPageAsync(cancellationToken));
+
+            for (int i = pageTablePageCount; i < pageTablePages.Count; i++)
+                DeletePage(pageTablePages[i]);
+            pageTablePages.RemoveRange(pageTablePageCount, pageTablePages.Count - pageTablePageCount);
+            for (int i = tombstonePageCount; i < tombstonePages.Count; i++)
+                DeletePage(tombstonePages[i]);
+            tombstonePages.RemoveRange(tombstonePageCount, tombstonePages.Count - tombstonePageCount);
+
+            await WritePageTableAsync(pageTablePages, cancellationToken);
+            await WriteTombstoneTableAsync(tombstonePages, cancellationToken);
             await WriteMetadataHeaderAsync(cancellationToken);
         }
         finally
@@ -366,18 +400,23 @@ public static class Engine
     /// <exception cref="InvalidDataException">Lançada quando alguma tabela possui formato inválido.</exception>
     private static async Task<Metadata> LoadMetadataAsync(CancellationToken cancellationToken)
     {
+        Metadata loaded = await ReadMetadataHeaderAsync(cancellationToken);
+        loaded.pageTable = await LoadPageTableAsync(loaded.pageTablePageId, loaded.pageTableSize, cancellationToken);
+        loaded.tombstoneTable = await LoadTombstoneTableAsync(loaded.tombstoneTablePageId, loaded.tombstoneTableSize, cancellationToken);
+        loaded.freePageIntervals.Rebuild(loaded.tombstoneTable);
+        return loaded;
+    }
+
+    private static async Task<Metadata> ReadMetadataHeaderAsync(CancellationToken cancellationToken)
+    {
         byte[] header = await ReadPageAsync(0, PageSize, cancellationToken);
-        var loaded = new Metadata
+        return new Metadata
         {
             pageTablePageId = BinaryPrimitives.ReadUInt64LittleEndian(header.AsSpan(0, sizeof(ulong))),
             pageTableSize = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(sizeof(ulong), sizeof(uint))),
             tombstoneTablePageId = BinaryPrimitives.ReadUInt64LittleEndian(header.AsSpan(sizeof(ulong) + sizeof(uint), sizeof(ulong))),
             tombstoneTableSize = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(sizeof(ulong) * 2 + sizeof(uint), sizeof(uint)))
         };
-        loaded.pageTable = await LoadPageTableAsync(loaded.pageTablePageId, loaded.pageTableSize, cancellationToken);
-        loaded.tombstoneTable = await LoadTombstoneTableAsync(loaded.tombstoneTablePageId, loaded.tombstoneTableSize, cancellationToken);
-        loaded.freePageIntervals.Rebuild(loaded.tombstoneTable);
-        return loaded;
     }
 
     /// <summary>Cria o arquivo inicial com o header e as páginas reservadas das tabelas.</summary>
@@ -484,6 +523,12 @@ public static class Engine
         await RandomAccess.WriteAsync(GetPageFileHandle(), header.AsMemory(), 0, cancellationToken);
     }
 
+    private static int GetRequiredTablePageCount(long entryCount, int entrySize)
+    {
+        int capacity = (PageSize - Page.HeaderSize) / entrySize;
+        return Math.Max(1, checked((int)((entryCount + capacity - 1) / capacity)));
+    }
+
     /// <summary>Obtém todos os IDs da cadeia física de uma tabela.</summary>
     /// <param name="firstPageId">Primeira página da tabela.</param>
     /// <param name="size">Quantidade de entradas da tabela.</param>
@@ -493,8 +538,7 @@ public static class Engine
     /// <exception cref="InvalidDataException">Lançada quando a cadeia tem ciclo ou páginas insuficientes.</exception>
     private static async Task<List<ulong>> ReadTablePageIdsAsync(ulong firstPageId, uint size, int entrySize, CancellationToken cancellationToken)
     {
-        int capacity = (PageSize - Page.HeaderSize) / entrySize;
-        int requiredCount = Math.Max(1, (int)(((long)size + capacity - 1) / capacity));
+        int requiredCount = GetRequiredTablePageCount(size, entrySize);
         var ids = new List<ulong>();
         var visited = new HashSet<ulong>();
         ulong current = firstPageId;
