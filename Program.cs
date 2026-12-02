@@ -41,14 +41,16 @@ public class Program
             if (line is not null)
                 PrepareOutput(inputFilePath, responseFilePath);
 
-            await Engine.Initialize();
+            Request? firstRequest = line is null ? null : ParseRequest(line);
+            if (firstRequest is not VerifyRequest)
+                await Engine.Initialize();
             engineInitialized = true;
 
-            while (line is not null)
+            while (firstRequest is not null)
             {
-                var request = ParseRequest(line);
-                Engine.AddRequest(request);
+                Engine.AddRequest(firstRequest);
                 line = ReadInputLine(input, inputFilePath);
+                firstRequest = line is null ? null : ParseRequest(line);
             }
 
             Engine.ProcessQueue();
@@ -113,9 +115,10 @@ public class Program
             string outputPath = Path.GetFullPath(responseFilePath);
             StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (string.Equals(outputPath, Path.GetFullPath(inputFilePath), comparison) ||
-                string.Equals(outputPath, Path.GetFullPath(Engine.DatabaseFileName), comparison))
+                string.Equals(outputPath, Path.GetFullPath(Engine.DatabaseFileName), comparison) ||
+                Engine.IsDatabaseBackupPath(outputPath, comparison))
             {
-                throw new IOException("O arquivo de saída deve ser diferente do arquivo de entrada e da engine");
+                throw new IOException("O arquivo de saída deve ser diferente do arquivo de entrada, do banco e do backup.");
             }
 
             using FileStream output = File.Open(outputPath, FileMode.Append, FileAccess.Write, FileShare.Read);
@@ -165,6 +168,7 @@ public class Program
                     operation,
                     root.GetProperty("start").GetUInt64(),
                     root.GetProperty("end").GetUInt64()),
+                OperationType.verify => new VerifyRequest(id, operation),
                 _ => throw new JsonException($"Operação desconhecida: {operationName}.")
             };
         }

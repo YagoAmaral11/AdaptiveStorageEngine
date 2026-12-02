@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 
 namespace AdaptiveStorageEngine;
 
-public static class Engine
+public static partial class Engine
 {
     public const string DatabaseFileName = "database.dat";
     private const int PageSize = 4096; // 2 ^ 12
@@ -24,6 +24,8 @@ public static class Engine
     private static SafeFileHandle? pageFileHandle;        
 
     private static Metadata metadata = new();
+    private static bool metadataAvailable;
+    private static bool metadataDirty;
 
     private static readonly JsonSerializerOptions ResponseSerializerOptions = new()
     {
@@ -62,9 +64,12 @@ public static class Engine
                 await CreateDatabaseFileAsync(cancellationToken);
 
             metadata = await LoadMetadataAsync(cancellationToken);
+            metadataAvailable = true;
+            metadataDirty = false;
         }
         catch
         {
+            metadataAvailable = false;
             ClosePageFileHandle();
             throw;
         }
@@ -77,11 +82,14 @@ public static class Engine
     {
         try
         {
-            await SaveTablesAsync(cancellationToken);
+            if (metadataAvailable && metadataDirty)
+                await SaveTablesAsync(cancellationToken);
         }
         finally
         {
             ClosePageFileHandle();
+            metadataAvailable = false;
+            metadataDirty = false;
         }
     }
 
@@ -121,6 +129,9 @@ public static class Engine
             Request request = RequestQueue.Dequeue();
             object response = request switch
             {
+                VerifyRequest verifyRequest => VerifyAsync(verifyRequest.id).GetAwaiter().GetResult(),
+                PutRequest or GetRequest or RemoveRequest when !metadataAvailable =>
+                    new ErorResponse(request.id, ResponseType.error, "Os metadados do banco estão indisponíveis. Execute VERIFY.", JsonSerializer.Serialize(request)),
                 PutRequest putRequest => ProcessPutRequest(putRequest),
                 GetRequest getRequest => ProcessGetRequest(getRequest),
                 RemoveRequest removeRequest => ProcessRemoveRequest(removeRequest),
@@ -146,7 +157,7 @@ public static class Engine
         try
         {
             ulong firstPageId = GetInformationFirstPageId(request.key);
-            string value = ReadInformationAsync(firstPageId).GetAwaiter().GetResult();
+            string value = ReadInformationAsync(firstPageId, request.key, default).GetAwaiter().GetResult();
             return new GetResponse(request.id, ResponseType.ok, value);
         }
         catch (KeyNotFoundException)
@@ -207,7 +218,7 @@ public static class Engine
                 throw new InvalidOperationException($"A informação com ID {informationId} já existe.");
 
             byte[] bytes = Encoding.UTF8.GetBytes(information);
-            int contentSize = PageSize - Page.HeaderSize;
+            int contentSize = PageSize - DataPageHeader.Size;
             int pageCount = Math.Max(1, checked((int)(((long)bytes.Length + contentSize - 1) / contentSize)));
             List<ulong> pageIds = await AllocatePagesUnsafeAsync(pageCount, cancellationToken);
 
@@ -216,11 +227,11 @@ public static class Engine
             {
                 byte[] page = new byte[PageSize];
                 ulong nextPageId = index + 1 < pageIds.Count ? pageIds[index + 1] : pageIds[index];
-                BinaryPrimitives.WriteUInt64LittleEndian(page.AsSpan(0, Page.HeaderSize), nextPageId);
+                new DataPageHeader(nextPageId, informationId, pageIds[0], (uint)index, (uint)pageCount).Write(page);
                 int count = Math.Min(contentSize, bytes.Length - offset);
                 if (count > 0)
                 {
-                    bytes.AsSpan(offset, count).CopyTo(page.AsSpan(Page.HeaderSize, count));
+                    bytes.AsSpan(offset, count).CopyTo(page.AsSpan(DataPageHeader.Size, count));
                     offset += count;
                 }
                 await WritePageAsync(pageIds[index], page, cancellationToken);
@@ -228,6 +239,7 @@ public static class Engine
 
             metadata.pageTable.Add(informationId, pageIds[0]);
             metadata.pageTableSize++;
+            metadataDirty = true;
             return pageIds[0];
         }
         finally
@@ -252,21 +264,32 @@ public static class Engine
     /// <param name="cancellationToken">Token usado para cancelar a leitura.</param>
     /// <returns>Texto armazenado.</returns>
     /// <exception cref="InvalidDataException">Lançada quando a cadeia contém um ciclo inválido.</exception>
-    public static async Task<string> ReadInformationAsync(ulong firstPageId, CancellationToken cancellationToken = default)
+    public static Task<string> ReadInformationAsync(ulong firstPageId, CancellationToken cancellationToken = default)
+        => ReadInformationAsync(firstPageId, null, cancellationToken);
+
+    private static async Task<string> ReadInformationAsync(ulong firstPageId, ulong? key, CancellationToken cancellationToken)
     {
         var bytes = new List<byte>();
         var visited = new HashSet<ulong>();
         ulong current = firstPageId;
+        DataPageHeader first = default;
+        uint index = 0;
         while (true)
         {
             if (!visited.Add(current))
                 throw new InvalidDataException("Foi encontrado um ciclo inválido nas páginas da informação.");
-            byte[] page = await ReadPageAsync(current, PageSize, cancellationToken);
-            ulong next = BinaryPrimitives.ReadUInt64LittleEndian(page.AsSpan(0, Page.HeaderSize));
-            bytes.AddRange(page.AsSpan(Page.HeaderSize).ToArray());
-            if (next == current)
+            byte[] page = await ReadExistingDataPageAsync(current, cancellationToken);
+            DataPageHeader header = DataPageHeader.Read(page, current);
+            if (index == 0)
+                first = header;
+            ValidateDataPage(header, first, firstPageId, current, index);
+            if (key.HasValue && header.Key != key.Value)
+                throw new InvalidDataException($"A página {current} pertence a outra chave. Execute VERIFY.");
+            bytes.AddRange(page.AsSpan(DataPageHeader.Size).ToArray());
+            if (header.NextPageId == current)
                 break;
-            current = next;
+            current = header.NextPageId;
+            index++;
         }
         int length = bytes.Count;
         while (length > 0 && bytes[length - 1] == 0)
@@ -284,23 +307,38 @@ public static class Engine
         await MetadataLock.WaitAsync(cancellationToken);
         try
         {
-            if (!metadata.pageTable.Remove(informationId, out ulong firstPageId))
+            if (!metadata.pageTable.TryGetValue(informationId, out ulong firstPageId))
                 return false;
-            metadata.pageTableSize--;
 
             var visited = new HashSet<ulong>();
             ulong current = firstPageId;
+            DataPageHeader first = default;
+            uint index = 0;
             while (true)
             {
                 if (!visited.Add(current))
                     throw new InvalidDataException("Foi encontrado um ciclo inválido nas páginas da informação.");
-                byte[] page = await ReadPageAsync(current, PageSize, cancellationToken);
-                ulong next = BinaryPrimitives.ReadUInt64LittleEndian(page.AsSpan(0, Page.HeaderSize));
-                DeletePage(current);
-                if (next == current)
+                byte[] page = await ReadExistingDataPageAsync(current, cancellationToken);
+                DataPageHeader header = DataPageHeader.Read(page, current);
+                if (index == 0)
+                    first = header;
+                ValidateDataPage(header, first, firstPageId, current, index);
+                if (header.Key != informationId)
+                    throw new InvalidDataException($"A página {current} pertence a outra chave. Execute VERIFY.");
+                if (header.NextPageId == current)
                     break;
-                current = next;
+                current = header.NextPageId;
+                index++;
             }
+
+            // Uma página já removida não pode parecer um valor órfão recuperável.
+            foreach (ulong pageId in visited)
+                await WritePagePointerAsync(pageId, 0, cancellationToken);
+            metadata.pageTable.Remove(informationId);
+            metadata.pageTableSize--;
+            foreach (ulong pageId in visited)
+                DeletePage(pageId);
+            metadataDirty = true;
             return true;
         }
         finally
@@ -360,9 +398,11 @@ public static class Engine
                 DeletePage(tombstonePages[i]);
             tombstonePages.RemoveRange(tombstonePageCount, tombstonePages.Count - tombstonePageCount);
 
-            await WritePageTableAsync(pageTablePages, cancellationToken);
-            await WriteTombstoneTableAsync(tombstonePages, cancellationToken);
-            await WriteMetadataHeaderAsync(cancellationToken);
+            SafeFileHandle handle = GetPageFileHandle();
+            await WritePageTableAsync(handle, metadata, pageTablePages, cancellationToken);
+            await WriteTombstoneTableAsync(handle, metadata, tombstonePages, cancellationToken);
+            await WriteMetadataHeaderAsync(handle, metadata, cancellationToken);
+            metadataDirty = false;
         }
         finally
         {
@@ -410,12 +450,17 @@ public static class Engine
     private static async Task<Metadata> ReadMetadataHeaderAsync(CancellationToken cancellationToken)
     {
         byte[] header = await ReadPageAsync(0, PageSize, cancellationToken);
+        return DecodeMetadataHeader(header);
+    }
+
+    private static Metadata DecodeMetadataHeader(ReadOnlySpan<byte> header)
+    {
         return new Metadata
         {
-            pageTablePageId = BinaryPrimitives.ReadUInt64LittleEndian(header.AsSpan(0, sizeof(ulong))),
-            pageTableSize = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(sizeof(ulong), sizeof(uint))),
-            tombstoneTablePageId = BinaryPrimitives.ReadUInt64LittleEndian(header.AsSpan(sizeof(ulong) + sizeof(uint), sizeof(ulong))),
-            tombstoneTableSize = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(sizeof(ulong) * 2 + sizeof(uint), sizeof(uint)))
+            pageTablePageId = BinaryPrimitives.ReadUInt64LittleEndian(header),
+            pageTableSize = BinaryPrimitives.ReadUInt32LittleEndian(header[8..]),
+            tombstoneTablePageId = BinaryPrimitives.ReadUInt64LittleEndian(header[12..]),
+            tombstoneTableSize = BinaryPrimitives.ReadUInt32LittleEndian(header[20..])
         };
     }
 
@@ -431,8 +476,8 @@ public static class Engine
         BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(sizeof(ulong) + sizeof(uint), sizeof(ulong)), 2);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(sizeof(ulong) * 2 + sizeof(uint), sizeof(uint)), 0);
         await WritePageAsync(0, header, cancellationToken);
-        await WriteTablePagePointerAsync(1, 1, cancellationToken);
-        await WriteTablePagePointerAsync(2, 2, cancellationToken);
+        await WritePagePointerAsync(1, 1, cancellationToken);
+        await WritePagePointerAsync(2, 2, cancellationToken);
     }
 
     /// <summary>Seleciona páginas livres ou anexa novas páginas sem adquirir novamente o lock de alocação.</summary>
@@ -500,11 +545,11 @@ public static class Engine
         await RandomAccess.WriteAsync(GetPageFileHandle(), page.AsMemory(), offset, cancellationToken);
     }
 
-    /// <summary>Grava somente o ponteiro de próxima página de uma página de tabela.</summary>
+    /// <summary>Grava somente o ponteiro no início de uma página.</summary>
     /// <param name="pageId">Página cujo ponteiro será gravado.</param>
-    /// <param name="nextPageId">ID da próxima página ou da própria página.</param>
+    /// <param name="nextPageId">ID da próxima página, da própria página ou zero para uma página liberada.</param>
     /// <param name="cancellationToken">Token usado para cancelar a escrita.</param>
-    private static async Task WriteTablePagePointerAsync(ulong pageId, ulong nextPageId, CancellationToken cancellationToken)
+    private static async Task WritePagePointerAsync(ulong pageId, ulong nextPageId, CancellationToken cancellationToken)
     {
         byte[] pointer = new byte[Page.HeaderSize];
         BinaryPrimitives.WriteUInt64LittleEndian(pointer, nextPageId);
@@ -513,14 +558,14 @@ public static class Engine
 
     /// <summary>Persiste o header da metadata na página zero.</summary>
     /// <param name="cancellationToken">Token usado para cancelar a escrita.</param>
-    private static async Task WriteMetadataHeaderAsync(CancellationToken cancellationToken)
+    private static async Task WriteMetadataHeaderAsync(SafeFileHandle handle, Metadata tables, CancellationToken cancellationToken)
     {
         byte[] header = new byte[Metadata.HeaderSize];
-        BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(0, sizeof(ulong)), metadata.pageTablePageId);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(sizeof(ulong), sizeof(uint)), metadata.pageTableSize);
-        BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(sizeof(ulong) + sizeof(uint), sizeof(ulong)), metadata.tombstoneTablePageId);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(sizeof(ulong) * 2 + sizeof(uint), sizeof(uint)), metadata.tombstoneTableSize);
-        await RandomAccess.WriteAsync(GetPageFileHandle(), header.AsMemory(), 0, cancellationToken);
+        BinaryPrimitives.WriteUInt64LittleEndian(header, tables.pageTablePageId);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8), tables.pageTableSize);
+        BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(12), tables.tombstoneTablePageId);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(20), tables.tombstoneTableSize);
+        await RandomAccess.WriteAsync(handle, header.AsMemory(), 0, cancellationToken);
     }
 
     private static int GetRequiredTablePageCount(long entryCount, int entrySize)
@@ -539,12 +584,15 @@ public static class Engine
     private static async Task<List<ulong>> ReadTablePageIdsAsync(ulong firstPageId, uint size, int entrySize, CancellationToken cancellationToken)
     {
         int requiredCount = GetRequiredTablePageCount(size, entrySize);
+        ulong pageCount = (ulong)(RandomAccess.GetLength(GetPageFileHandle()) / PageSize);
         var ids = new List<ulong>();
         var visited = new HashSet<ulong>();
         ulong current = firstPageId;
 
         while (true)
         {
+            if (current == 0 || current >= pageCount)
+                throw new InvalidDataException($"A tabela aponta para uma página fora dos limites ({current}). Execute VERIFY.");
             if (!visited.Add(current))
                 throw new InvalidDataException("A cadeia de páginas da tabela contém um ciclo inválido.");
             ids.Add(current);
@@ -611,31 +659,33 @@ public static class Engine
     /// <summary>Serializa a pageTable nas páginas físicas fornecidas.</summary>
     /// <param name="pages">Páginas que armazenarão a tabela.</param>
     /// <param name="cancellationToken">Token usado para cancelar a escrita.</param>
-    private static async Task WritePageTableAsync(List<ulong> pages, CancellationToken cancellationToken)
+    private static async Task WritePageTableAsync(SafeFileHandle handle, Metadata tables, List<ulong> pages, CancellationToken cancellationToken)
     {
         int capacity = (PageSize - Page.HeaderSize) / PageTableEntrySize;
+        using var pairs = tables.pageTable.GetEnumerator();
         for (int pageIndex = 0; pageIndex < pages.Count; pageIndex++)
         {
             byte[] page = new byte[PageSize];
             ulong next = pageIndex + 1 < pages.Count ? pages[pageIndex + 1] : pages[pageIndex];
             BinaryPrimitives.WriteUInt64LittleEndian(page.AsSpan(0, Page.HeaderSize), next);
             int first = pageIndex * capacity;
-            int count = Math.Min(capacity, metadata.pageTable.Count - first);
+            int count = Math.Min(capacity, tables.pageTable.Count - first);
             for (int i = 0; i < count; i++)
             {
-                var pair = metadata.pageTable.ElementAt(first + i);
+                pairs.MoveNext();
+                var pair = pairs.Current;
                 int offset = Page.HeaderSize + i * PageTableEntrySize;
                 BinaryPrimitives.WriteUInt64LittleEndian(page.AsSpan(offset, sizeof(ulong)), pair.Key);
                 BinaryPrimitives.WriteUInt64LittleEndian(page.AsSpan(offset + sizeof(ulong), sizeof(ulong)), pair.Value);
             }
-            await WritePageAsync(pages[pageIndex], page, cancellationToken);
+            await RandomAccess.WriteAsync(handle, page, checked((long)pages[pageIndex] * PageSize), cancellationToken);
         }
     }
 
     /// <summary>Serializa a tombstone table ordenada nas páginas físicas fornecidas.</summary>
     /// <param name="pages">Páginas que armazenarão a tabela.</param>
     /// <param name="cancellationToken">Token usado para cancelar a escrita.</param>
-    private static async Task WriteTombstoneTableAsync(List<ulong> pages, CancellationToken cancellationToken)
+    private static async Task WriteTombstoneTableAsync(SafeFileHandle handle, Metadata tables, List<ulong> pages, CancellationToken cancellationToken)
     {
         int capacity = (PageSize - Page.HeaderSize) / TombstoneEntrySize;
         for (int pageIndex = 0; pageIndex < pages.Count; pageIndex++)
@@ -644,10 +694,10 @@ public static class Engine
             ulong next = pageIndex + 1 < pages.Count ? pages[pageIndex + 1] : pages[pageIndex];
             BinaryPrimitives.WriteUInt64LittleEndian(page.AsSpan(0, Page.HeaderSize), next);
             int first = pageIndex * capacity;
-            int count = Math.Min(capacity, metadata.tombstoneTable.Count - first);
+            int count = Math.Min(capacity, tables.tombstoneTable.Count - first);
             for (int i = 0; i < count; i++)
-                BinaryPrimitives.WriteUInt64LittleEndian(page.AsSpan(Page.HeaderSize + i * TombstoneEntrySize, sizeof(ulong)), metadata.tombstoneTable[first + i]);
-            await WritePageAsync(pages[pageIndex], page, cancellationToken);
+                BinaryPrimitives.WriteUInt64LittleEndian(page.AsSpan(Page.HeaderSize + i * TombstoneEntrySize, sizeof(ulong)), tables.tombstoneTable[first + i]);
+            await RandomAccess.WriteAsync(handle, page, checked((long)pages[pageIndex] * PageSize), cancellationToken);
         }
     }
 
