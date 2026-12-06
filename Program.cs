@@ -163,11 +163,6 @@ public class Program
                     id,
                     operation,
                     root.GetProperty("key").GetUInt64()),
-                OperationType.scan => new ScanRequest(
-                    id,
-                    operation,
-                    root.GetProperty("start").GetUInt64(),
-                    root.GetProperty("end").GetUInt64()),
                 OperationType.verify => new VerifyRequest(id, operation),
                 _ => throw new JsonException($"Operação desconhecida: {operationName}.")
             };

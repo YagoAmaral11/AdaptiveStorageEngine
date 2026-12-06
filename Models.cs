@@ -11,9 +11,8 @@ public enum OperationType
     put,
     get,
     delete,
-    scan,
-    error,
-    verify
+    error = 4,
+    verify = 5
 }
 
 public enum ResponseType
@@ -27,14 +26,12 @@ public record Request(ulong id, OperationType op);
 public record PutRequest(ulong id, OperationType op, ulong key, string value) : Request(id, op);
 public record GetRequest(ulong id, OperationType op, ulong key) : Request(id, op);
 public record RemoveRequest(ulong id, OperationType op, ulong key) : Request(id, op);
-public record ScanRequest(ulong id, OperationType op, ulong start, ulong end) : Request(id, op);
 public record VerifyRequest(ulong id, OperationType op) : Request(id, op);
 public record ErroredRequest(ulong id, OperationType op, string error, string rawJson) : Request(id, op);
 
 public record SimpleResponse(ulong id, ResponseType response); // Usado nas respostas de Put e Remove
 public record GetResponse(ulong id, ResponseType response, string? value);
 public record ErorResponse(ulong id, ResponseType response, string error, string rawJson);
-// TODO: Scan Request
 
 
 public struct Page
