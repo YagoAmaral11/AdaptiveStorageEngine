@@ -36,7 +36,7 @@ public static partial class Engine
         }
     };
     
-    // TODO: Adicionar uma recuperação básica de erros, e salvar eventualmente a tabela de páginas/tombstones, efetivamente zerando a recuperação de erros
+    // TODO: Salvar eventualmente a tabela de páginas/tombstones, efetivamente zerando a recuperação de erros
     // TODO: PROXIMAS ETAPAS -> Reorganizar e renomear funções, refatorar para melhor eficiência (freePageIntervals, por ex. sub. por um IntervalTree), criar classes para separar camadas da Engine
     //       Com uma camada superior que processa a fila, gerencia as informações (chave-valor) e a mantém uma cache na memória para informações e as tabelas usadas
     //       Com uma camada inferior que atualiza e gerencia diretamente o arquivo .db, criando páginas 

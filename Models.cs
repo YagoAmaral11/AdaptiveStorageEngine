@@ -59,6 +59,7 @@ public class Metadata
     public ulong tombstoneTablePageId; // o ponteiro para a primeira página da tombstoneTable
     public uint tombstoneTableSize; // quantidade de IDs na tombstoneTable
 
+    // OBS: Esses membros abaixo NÃO ESTÃO na página de metadados da .db, e são construídos em memória
     public Dictionary<ulong, ulong> pageTable = new Dictionary<ulong, ulong>(); // A tabela de páginas; O ID do elemento guardado aponta para o ID da primeira página desse elemento    
     public List<ulong> tombstoneTable = new List<ulong>(); // IDs das páginas que podem ser reutilizadas.
     public FreePageIntervalIndex freePageIntervals = new FreePageIntervalIndex();
