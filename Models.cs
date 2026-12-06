@@ -61,6 +61,17 @@ public class Metadata
     public List<ulong> tombstoneTable = new List<ulong>(); // IDs das páginas que podem ser reutilizadas.
     public FreePageIntervalIndex freePageIntervals = new FreePageIntervalIndex();
 
+    internal void MarkPageFree(ulong pageId)
+    {
+        int index = tombstoneTable.BinarySearch(pageId);
+        if (index < 0)
+        {
+            tombstoneTable.Insert(~index, pageId);
+            tombstoneTableSize++;
+            freePageIntervals.AddPage(pageId);
+        }
+    }
+
     /// <summary>
     /// Tamanho, em bytes, do header da página de metadata.
     /// </summary>
@@ -138,6 +149,27 @@ public sealed class FreePageIntervalIndex
         Clear();
         foreach (ulong pageId in pageIds.OrderBy(id => id))
             AddPage(pageId);
+    }
+
+    internal void RebuildSorted(List<ulong> pageIds)
+    {
+        Clear();
+        if (pageIds.Count == 0)
+            return;
+
+        ulong first = pageIds[0];
+        ulong last = first;
+        for (int index = 1; index < pageIds.Count; index++)
+        {
+            ulong current = pageIds[index];
+            if (current > last + 1)
+            {
+                intervals.Add(new FreePageInterval(first, last - first + 1));
+                first = current;
+            }
+            last = current;
+        }
+        intervals.Add(new FreePageInterval(first, last - first + 1));
     }
 
     /// <summary>Obtém o primeiro intervalo que comporta a quantidade solicitada.</summary>

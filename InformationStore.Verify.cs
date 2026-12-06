@@ -1,62 +1,46 @@
-using Microsoft.Win32.SafeHandles;
 using System.Buffers.Binary;
-using System.Globalization;
+using static AdaptiveStorageEngine.PageStore;
 
 namespace AdaptiveStorageEngine;
 
-public static partial class Engine
+internal sealed partial class InformationStore
 {
-    private static readonly string DatabaseBackupBaseName = Path.GetFileNameWithoutExtension(DatabaseFileName) + "-backup";
-
-    internal static bool IsDatabaseBackupPath(string fullPath, StringComparison comparison)
-    {
-        if (!string.Equals(Path.GetDirectoryName(fullPath), Path.GetDirectoryName(Path.GetFullPath(DatabaseFileName)), comparison) ||
-            !string.Equals(Path.GetExtension(fullPath), Path.GetExtension(DatabaseFileName), comparison))
-            return false;
-
-        string name = Path.GetFileNameWithoutExtension(fullPath);
-        return string.Equals(name, DatabaseBackupBaseName, comparison) || name.StartsWith(DatabaseBackupBaseName + "-", comparison);
-    }
-
-    private static async Task<object> VerifyAsync(ulong id, CancellationToken cancellationToken = default)
+    public async Task<object> VerifyAsync(ulong id, CancellationToken cancellationToken = default)
     {
         var report = new VerifyReport();
-        await MetadataLock.WaitAsync(cancellationToken);
+        await gate.WaitAsync(cancellationToken);
         try
         {
+            // A comparação com o disco também invalida os caches de uma base verificável ou reparada.
+            cache.Clear();
+            pages.Close();
             VerifyPlan plan;
-            using (SafeFileHandle input = File.OpenHandle(DatabaseFileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            {
-                plan = InspectDatabase(input, metadataDirty ? metadata : null, report, cancellationToken);
-            }
+            using (PageStore snapshot = pages.OpenInspection())
+                plan = InspectDatabase(snapshot, dirty ? metadata : null, report, cancellationToken);
 
             if (report.NeedsRepair)
             {
-                // Se o backup ou a substituição falhar, o encerramento não pode regravar a base.
-                metadataAvailable = false;
-                await ApplyVerifyRepairAsync(plan, report, cancellationToken);
-                metadataDirty = false;
+                IsAvailable = false;
+                await ApplyRepairAsync(plan, report, cancellationToken);
+                dirty = false;
             }
 
             metadata = plan.Tables;
-            metadata.freePageIntervals.Rebuild(metadata.tombstoneTable);
-            metadataAvailable = true;
+            metadata.freePageIntervals.RebuildSorted(metadata.tombstoneTable);
+            IsAvailable = true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or OverflowException or ArgumentException)
         {
-            metadataAvailable = false;
-            report.Unresolved.Add($"Não foi possível concluir o VERIFY de '{DatabaseFileName}'. {exception.Message}");
+            IsAvailable = false;
+            report.Unresolved.Add($"Não foi possível concluir o VERIFY de '{Engine.DatabaseFileName}'. {exception.Message}");
         }
-        finally
-        {
-            MetadataLock.Release();
-        }
+        finally { gate.Release(); }
         return report.ToResponse(id);
     }
 
-    private static VerifyPlan InspectDatabase(SafeFileHandle input, Metadata? pending, VerifyReport report, CancellationToken cancellationToken)
+    private static VerifyPlan InspectDatabase(PageStore input, Metadata? pending, VerifyReport report, CancellationToken cancellationToken)
     {
-        long length = RandomAccess.GetLength(input);
+        long length = input.Length;
         ulong pageCount = (ulong)(length / PageSize);
         report.PageCount = pageCount;
         report.PartialPages = length % PageSize == 0 ? 0 : 1;
@@ -64,7 +48,7 @@ public static partial class Engine
             throw new InvalidDataException("O arquivo não contém uma página de cabeçalho completa.");
 
         byte[] buffer = new byte[PageSize];
-        ReadVerifyBytes(input, 0, buffer);
+        input.ReadInspectionBytes(0, buffer);
         Metadata header = DecodeMetadataHeader(buffer);
         var catalogPages = new HashSet<ulong>();
         var entries = new List<KeyValuePair<ulong, ulong>>();
@@ -80,7 +64,7 @@ public static partial class Engine
             cancellationToken.ThrowIfCancellationRequested();
             if (catalogPages.Contains(pageId))
                 continue;
-            ReadVerifyBytes(input, pageId, buffer.AsSpan(0, DataPageHeader.Size));
+            input.ReadInspectionBytes(pageId, buffer.AsSpan(0, DataPageHeader.Size));
             if (DataPageHeader.TryRead(buffer, out DataPageHeader dataPage))
                 dataPages.Add(pageId, dataPage);
         }
@@ -185,7 +169,7 @@ public static partial class Engine
         return new VerifyPlan(pageCount, tables, catalogPages, pagesToRetire);
     }
 
-    private static void InspectCatalog(SafeFileHandle input, ulong pageCount, ulong firstPageId, uint entries, string name, int entrySize,
+    private static void InspectCatalog(PageStore input, ulong pageCount, ulong firstPageId, uint entries, string name, int entrySize,
         byte[] buffer, HashSet<ulong> catalogPages, VerifyReport report, Action<ulong, ulong>? readEntry)
     {
         int capacity = (PageSize - Page.HeaderSize) / entrySize;
@@ -202,7 +186,7 @@ public static partial class Engine
                 break;
             }
 
-            ReadVerifyBytes(input, current, buffer);
+            input.ReadInspectionBytes(current, buffer);
             if (DataPageHeader.TryRead(buffer, out _))
             {
                 report.CatalogErrors.Add($"A {name} aponta para uma página de valor ({current}).");
@@ -318,106 +302,23 @@ public static partial class Engine
         }
     }
 
-    private static void ReadVerifyBytes(SafeFileHandle input, ulong pageId, Span<byte> destination)
+    private async Task ApplyRepairAsync(VerifyPlan plan, VerifyReport report, CancellationToken cancellationToken)
     {
-        long offset = checked((long)pageId * PageSize);
-        while (!destination.IsEmpty)
+        Metadata tables = plan.Tables;
+        tables.tombstoneTable.AddRange(plan.CatalogPages);
+        tables.tombstoneTable.Sort();
+        tables.tombstoneTableSize = (uint)tables.tombstoneTable.Count;
+
+        await pages.ReplaceWithRepairAsync(backup => report.BackupFile = backup, async staged =>
         {
-            int read = RandomAccess.Read(input, destination, offset);
-            if (read == 0)
-                throw new InvalidDataException($"A página {pageId} terminou durante a leitura.");
-            destination = destination[read..];
-            offset += read;
-        }
-    }
-
-    private static async Task ApplyVerifyRepairAsync(VerifyPlan plan, VerifyReport report, CancellationToken cancellationToken)
-    {
-        string original = Path.GetFullPath(DatabaseFileName);
-        string temporaryBackup = original + ".backup-" + Guid.NewGuid().ToString("N") + ".tmp";
-        string candidate = original + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        ClosePageFileHandle();
-
-        try
-        {
-            // Publica o backup antes de alterar qualquer página da cópia de reparo.
-            File.Copy(original, temporaryBackup);
-            string backup = PublishVerifyBackup(temporaryBackup, original);
-            report.BackupFile = Path.GetFileName(backup);
-
-            File.Copy(backup, candidate);
-            Metadata tables = plan.Tables;
-            tables.tombstoneTable.AddRange(plan.CatalogPages);
-            tables.tombstoneTable.Sort();
-            tables.tombstoneTableSize = (uint)tables.tombstoneTable.Count;
-            int indexPages = GetRequiredTablePageCount(tables.pageTableSize, PageTableEntrySize);
-            int freePages = GetRequiredTablePageCount(tables.tombstoneTableSize, TombstoneEntrySize);
-            var indexIds = Enumerable.Range(0, indexPages).Select(i => plan.PageCount + (ulong)i).ToList();
-            var freeIds = Enumerable.Range(0, freePages).Select(i => plan.PageCount + (ulong)indexPages + (ulong)i).ToList();
-            tables.pageTablePageId = indexIds[0];
-            tables.tombstoneTablePageId = freeIds[0];
-
-            using (SafeFileHandle output = File.OpenHandle(candidate, FileMode.Open, FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous))
-            {
-                long wholePagesLength = checked((long)plan.PageCount * PageSize);
-                RandomAccess.SetLength(output, wholePagesLength);
-                RandomAccess.SetLength(output, checked((long)(freeIds[^1] + 1) * PageSize));
-                byte[] clearedPointer = new byte[Page.HeaderSize];
-                foreach (ulong pageId in plan.PagesToRetire)
-                    await RandomAccess.WriteAsync(output, clearedPointer, checked((long)pageId * PageSize), cancellationToken);
-                await WritePageTableAsync(output, tables, indexIds, cancellationToken);
-                await WriteTombstoneTableAsync(output, tables, freeIds, cancellationToken);
-                await WriteMetadataHeaderAsync(output, tables, cancellationToken);
-                RandomAccess.FlushToDisk(output);
-                // O original só é trocado se a nova estrutura passar pela mesma verificação.
-                var repaired = new VerifyReport();
-                InspectDatabase(output, null, repaired, cancellationToken);
-                if (repaired.NeedsRepair)
-                    throw new InvalidDataException("A cópia reparada ainda contém inconsistências nos metadados.");
-            }
-
-            File.Replace(candidate, original, null);
-            report.RepairApplied = true;
-            report.ReclaimedCatalogPages = plan.CatalogPages.Count;
-        }
-        finally
-        {
-            DeleteVerifyTemporaryFile(candidate);
-            DeleteVerifyTemporaryFile(temporaryBackup);
-        }
-    }
-
-    private static string PublishVerifyBackup(string temporaryBackup, string original)
-    {
-        string directory = Path.GetDirectoryName(original)!;
-        string extension = Path.GetExtension(original);
-        string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff", CultureInfo.InvariantCulture);
-        for (int attempt = 0; ; attempt++)
-        {
-            string suffix = attempt == 0 ? "" : "-" + attempt.ToString(CultureInfo.InvariantCulture);
-            string backup = Path.Combine(directory, $"{DatabaseBackupBaseName}-{timestamp}{suffix}{extension}");
-            try
-            {
-                File.Move(temporaryBackup, backup);
-                return backup;
-            }
-            catch (IOException) when (File.Exists(backup))
-            {
-                // Um backup publicado permanece disponível. Tenta outro nome.
-            }
-        }
-    }
-
-    private static void DeleteVerifyTemporaryFile(string path)
-    {
-        try
-        {
-            File.Delete(path);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // A falha de limpeza não altera o resultado do reparo nem substitui seu diagnóstico.
-        }
+            await staged.WriteRepairedTablesAsync(tables, plan.PageCount, plan.PagesToRetire, cancellationToken);
+            var repaired = new VerifyReport();
+            InspectDatabase(staged, null, repaired, cancellationToken);
+            if (repaired.NeedsRepair)
+                throw new InvalidDataException("A cópia reparada ainda contém inconsistências nos metadados.");
+        });
+        report.RepairApplied = true;
+        report.ReclaimedCatalogPages = plan.CatalogPages.Count;
     }
 
     private sealed record VerifyPlan(ulong PageCount, Metadata Tables, HashSet<ulong> CatalogPages, List<ulong> PagesToRetire);

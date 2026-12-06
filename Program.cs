@@ -14,21 +14,42 @@ public class Program
         }
 
         string responseFilePath = "responses.jsonl";
+        long valueCacheBytes = InformationStore.DefaultCacheBytes;
+        int pageCachePages = PageStore.DefaultCachePages;
         for (int index = 1; index < args.Length; index++)
         {
-            if (args[index] != "-o")
+            string argument = args[index];
+            if (argument is not ("-o" or "--value-cache-bytes" or "--page-cache-pages"))
             {
-                Console.Error.WriteLine($"Argumento desconhecido: {args[index]}.");
+                Console.Error.WriteLine($"Argumento desconhecido: {argument}.");
                 return 1;
             }
 
             if (index + 1 >= args.Length || string.IsNullOrWhiteSpace(args[++index]))
             {
-                Console.Error.WriteLine("Informe o caminho do arquivo de resposta após a flag -o.");
+                Console.Error.WriteLine(argument == "-o"
+                    ? "Informe o caminho do arquivo de resposta após a flag -o."
+                    : $"Informe um inteiro não negativo após {argument}.");
                 return 1;
             }
 
-            responseFilePath = args[index];
+            string value = args[index];
+            if (argument == "-o")
+            {
+                responseFilePath = value;
+                continue;
+            }
+
+            if (!long.TryParse(value, out long limit) || limit < 0 ||
+                (argument == "--page-cache-pages" && limit > int.MaxValue))
+            {
+                Console.Error.WriteLine($"Limite inválido em {argument}. Informe um inteiro não negativo dentro do intervalo aceito.");
+                return 1;
+            }
+            if (argument == "--value-cache-bytes")
+                valueCacheBytes = limit;
+            else
+                pageCachePages = (int)limit;
         }
 
         string inputFilePath = args[0];
@@ -36,21 +57,21 @@ public class Program
         int exitCode = 0;
         try
         {
-            using StreamReader input = OpenInput(inputFilePath);
-            string? line = ReadInputLine(input, inputFilePath);
-            if (line is not null)
+            Engine.ConfigureCaches(valueCacheBytes, pageCachePages);
+            using FileStream stream = OpenInput(inputFilePath);
+            using var input = new WorkloadLineReader(stream);
+            Request? request = ReadRequest(input, inputFilePath);
+            if (request is not null)
                 PrepareOutput(inputFilePath, responseFilePath);
 
-            Request? firstRequest = line is null ? null : ParseRequest(line);
-            if (firstRequest is not VerifyRequest)
+            if (request is not VerifyRequest)
                 await Engine.Initialize();
             engineInitialized = true;
 
-            while (firstRequest is not null)
+            while (request is not null)
             {
-                Engine.AddRequest(firstRequest);
-                line = ReadInputLine(input, inputFilePath);
-                firstRequest = line is null ? null : ParseRequest(line);
+                Engine.AddRequest(request);
+                request = ReadRequest(input, inputFilePath);
             }
 
             Engine.ProcessQueue();
@@ -84,11 +105,11 @@ public class Program
         return exitCode;
     }
 
-    private static StreamReader OpenInput(string path)
+    private static FileStream OpenInput(string path)
     {
         try
         {
-            return File.OpenText(path);
+            return File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -96,11 +117,12 @@ public class Program
         }
     }
 
-    private static string? ReadInputLine(StreamReader input, string path)
+    private static Request? ReadRequest(WorkloadLineReader input, string path)
     {
         try
         {
-            return input.ReadLine();
+            WorkloadLine? line = input.ReadLine();
+            return line.HasValue ? ParseRequest(line.Value) : null;
         }
         catch (IOException exception)
         {
@@ -130,13 +152,13 @@ public class Program
         }
     }
 
-    private static Request ParseRequest(string line)
+    private static Request ParseRequest(WorkloadLine line)
     {
         ulong id = 0;
 
         try
         {
-            using JsonDocument document = JsonDocument.Parse(line);
+            using JsonDocument document = line.Parse();
             JsonElement root = document.RootElement;
 
             if (root.ValueKind != JsonValueKind.Object)
@@ -169,7 +191,7 @@ public class Program
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or OverflowException)
         {
-            return new ErroredRequest(id, OperationType.error, exception.Message, line);
+            return new ErroredRequest(id, OperationType.error, exception.Message, line.GetRawText());
         }
     }   
 
