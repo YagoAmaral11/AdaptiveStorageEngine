@@ -32,20 +32,31 @@ internal sealed class StreamingWorkloadReader
 
     public Request? ReadRequest()
     {
-        if (input.Peek() < 0)
-            return null;
-        long start = input.Position;
-        ulong? id = null;
-        try
+        while (true)
         {
-            Request request = Parse(ref id);
-            input.FinishLine();
-            return request;
-        }
-        catch (JsonException exception)
-        {
-            long end = input.FinishLine();
-            return new ErroredRequest(id ?? 0, OperationType.error, exception.Message, ReadPreview(start, end));
+            input.SkipWhitespace();
+            int next = input.Peek();
+            if (next < 0)
+                return null;
+            if (Utf8JsonlCursor.IsLineEnd(next))
+            {
+                input.FinishLine();
+                continue;
+            }
+
+            long start = input.Position;
+            ulong? id = null;
+            try
+            {
+                Request request = Parse(ref id);
+                input.FinishLine();
+                return request;
+            }
+            catch (JsonException exception)
+            {
+                long end = input.FinishLine();
+                return new ErroredRequest(id ?? 0, OperationType.error, exception.Message, ReadPreview(start, end));
+            }
         }
     }
 

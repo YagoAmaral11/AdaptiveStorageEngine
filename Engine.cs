@@ -74,24 +74,31 @@ public static class Engine
 
     private static void ProcessRequest(Request request)
     {
-        if (request is GetRequest get && information.IsAvailable)
+        try
         {
-            AppendGetResponse(get);
-            return;
-        }
+            if (request is GetRequest get && information.IsAvailable)
+            {
+                AppendGetResponse(get);
+                return;
+            }
 
-        object response = request switch
+            object response = request switch
+            {
+                VerifyRequest verify => information.VerifyAsync(verify.id).GetAwaiter().GetResult(),
+                StreamedPutRequest put => ProcessStreamedPutRequest(put),
+                PutRequest or GetRequest or RemoveRequest when !information.IsAvailable =>
+                    new ErorResponse(request.id, ResponseType.error, "Os metadados do banco estão indisponíveis. Execute VERIFY.", JsonSerializer.Serialize(request)),
+                PutRequest put => ProcessPutRequest(put),
+                RemoveRequest remove => ProcessRemoveRequest(remove),
+                ErroredRequest error => new ErorResponse(error.id, ResponseType.error, error.error, error.rawJson),
+                _ => new ErorResponse(request.id, ResponseType.error, $"Operação não suportada: {request.op}.", JsonSerializer.Serialize(request))
+            };
+            AppendResponse(response);
+        }
+        catch (Exception exception) when (exception is not WorkloadFileException)
         {
-            VerifyRequest verify => information.VerifyAsync(verify.id).GetAwaiter().GetResult(),
-            StreamedPutRequest put => ProcessStreamedPutRequest(put),
-            PutRequest or GetRequest or RemoveRequest when !information.IsAvailable =>
-                new ErorResponse(request.id, ResponseType.error, "Os metadados do banco estão indisponíveis. Execute VERIFY.", JsonSerializer.Serialize(request)),
-            PutRequest put => ProcessPutRequest(put),
-            RemoveRequest remove => ProcessRemoveRequest(remove),
-            ErroredRequest error => new ErorResponse(error.id, ResponseType.error, error.error, error.rawJson),
-            _ => new ErorResponse(request.id, ResponseType.error, $"Operação não suportada: {request.op}.", JsonSerializer.Serialize(request))
-        };
-        AppendResponse(response);
+            AppendResponse(new ErorResponse(request.id, ResponseType.error, exception.Message, ""));
+        }
     }
 
     private static SimpleResponse ProcessPutRequest(PutRequest request)

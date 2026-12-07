@@ -391,16 +391,28 @@ internal sealed partial class InformationStore
                 AddCount(actions, PartialPages, "página(s) incompleta(s) removida(s) da base reparada");
             }
 
+            const bool includeDetails = false; // mude para true só se quiser ver o relatório completo nos testes internos
+
             bool ok = issues.Count == 0 && Unresolved.Count == 0;
             string[] noRepair = BackupFile is null
                 ? ["Nenhuma ação corretiva foi aplicada."]
                 : [$"Backup criado em '{BackupFile}'. Nenhuma ação corretiva foi aplicada ao arquivo original."];
-            string status = ok ? "ok" : string.Join(" ", issues
+            string message = string.Join(" ", issues
                 .Concat(actions.Count == 0 ? noRepair : actions)
                 .Concat(Unresolved));
+
+            if (!includeDetails)
+            {
+                return ok
+                    ? new SimpleResponse(id, ResponseType.ok)
+                    : new ErorResponse(id, ResponseType.error, message, "");
+            }
+
             return new
             {
-                id, status,
+                id,
+                status = ok ? "ok" : "error",
+                message = ok ? null : message,
                 pages_checked = PageCount,
                 partial_pages = PartialPages,
                 abrupt_endings = AbruptPages.Count,

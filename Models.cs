@@ -32,8 +32,11 @@ public record ErroredRequest(ulong id, OperationType op, string error, string ra
 
 public record SimpleResponse(ulong id, [property: JsonPropertyName("status")] ResponseType response);
 public record GetResponse(ulong id, [property: JsonPropertyName("status")] ResponseType response, string? value);
-public record ErorResponse(ulong id, [property: JsonPropertyName("status")] ResponseType response, string error, string rawJson);
-
+public record ErorResponse(
+    ulong id,
+    [property: JsonPropertyName("status")] ResponseType response,
+    [property: JsonPropertyName("message")] string error,
+    [property: JsonIgnore] string rawJson);
 
 public struct Page
 {

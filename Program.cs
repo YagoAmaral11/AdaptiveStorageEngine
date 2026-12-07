@@ -67,11 +67,10 @@ public class Program
             using FileStream stream = OpenInput(inputFilePath);
             using var input = streamPuts ? null : new WorkloadLineReader(stream);
             var streaming = streamPuts ? new StreamingWorkloadReader(stream.SafeFileHandle) : null;
+            PrepareOutput(inputFilePath, responseFilePath);
             Request? request = ReadRequest();
-            if (request is not null)
-                PrepareOutput(inputFilePath, responseFilePath);
 
-            if (request is not VerifyRequest)
+            if (request is not VerifyRequest || !File.Exists(Engine.DatabaseFileName))
                 await Engine.Initialize();
             engineInitialized = true;
 
@@ -89,8 +88,16 @@ public class Program
                 {
                     if (streaming is not null)
                         return streaming.ReadRequest();
-                    WorkloadLine? line = input!.ReadLine();
-                    return line.HasValue ? ParseRequest(line.Value) : null;
+
+                    while (true)
+                    {
+                        WorkloadLine? line = input!.ReadLine();
+                        if (!line.HasValue)
+                            return null;
+                        if (IsBlank(line.Value))
+                            continue;
+                        return ParseRequest(line.Value);
+                    }
                 }
                 catch (IOException exception)
                 {
@@ -139,6 +146,18 @@ public class Program
         }
     }
 
+    private static bool IsBlank(WorkloadLine line)
+    {
+        if (line.Text is not null)
+            return string.IsNullOrWhiteSpace(line.Text);
+        foreach (byte b in line.Utf8.Span)
+        {
+            if (b is not ((byte)' ' or (byte)'\t'))
+                return false;
+        }
+        return true;
+    }
+
     private static void PrepareOutput(string inputFilePath, string responseFilePath)
     {
         try
@@ -152,7 +171,11 @@ public class Program
                 throw new IOException("O arquivo de saída deve ser diferente do arquivo de entrada, do banco e do backup.");
             }
 
-            using FileStream output = File.Open(outputPath, FileMode.Append, FileAccess.Write, FileShare.Read);
+            string? parentDir = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
+
+            using FileStream output = File.Open(outputPath, FileMode.Create, FileAccess.Write, FileShare.Read);
             Engine.SetResponseFilePath(outputPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
