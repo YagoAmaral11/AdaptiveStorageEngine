@@ -52,9 +52,9 @@ public static class Engine
     public static void AddRequest(Request request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        // Um PUT tem o valor completo vindo do JSONL. Executá-lo após drenar a
-        // fila preserva a ordem sem manter várias strings grandes pendentes.
-        if (request is PutRequest or ErroredRequest)
+        // Execute PUT antes de ler a próxima requisição. O leitor em fluxo
+        // reutiliza o buffer do valor e o leitor convencional retém uma string.
+        if (request is PutRequest or StreamedPutRequest or ErroredRequest)
         {
             ProcessQueue();
             ProcessRequest(request);
@@ -83,6 +83,7 @@ public static class Engine
         object response = request switch
         {
             VerifyRequest verify => information.VerifyAsync(verify.id).GetAwaiter().GetResult(),
+            StreamedPutRequest put => ProcessStreamedPutRequest(put),
             PutRequest or GetRequest or RemoveRequest when !information.IsAvailable =>
                 new ErorResponse(request.id, ResponseType.error, "Os metadados do banco estão indisponíveis. Execute VERIFY.", JsonSerializer.Serialize(request)),
             PutRequest put => ProcessPutRequest(put),
@@ -96,6 +97,17 @@ public static class Engine
     private static SimpleResponse ProcessPutRequest(PutRequest request)
     {
         information.WriteInformationAsync(request.key, request.value, overwrite: true, default).GetAwaiter().GetResult();
+        return new SimpleResponse(request.id, ResponseType.ok);
+    }
+
+    private static object ProcessStreamedPutRequest(StreamedPutRequest request)
+    {
+        if (!information.IsAvailable)
+            return new ErorResponse(request.id, ResponseType.error, "Os metadados do banco estão indisponíveis. Execute VERIFY.",
+                JsonSerializer.Serialize(new { request.id, request.op, request.key }));
+
+        request.ValueReader.StartAt(request.ValueOffset);
+        information.WriteInformationAsync(request.key, request.ValueLength, request.ValueReader.CopyTo, default).GetAwaiter().GetResult();
         return new SimpleResponse(request.id, ResponseType.ok);
     }
 

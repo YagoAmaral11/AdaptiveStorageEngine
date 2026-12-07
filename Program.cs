@@ -16,9 +16,15 @@ public class Program
         string responseFilePath = "responses.jsonl";
         long valueCacheBytes = InformationStore.DefaultCacheBytes;
         int pageCachePages = PageStore.DefaultCachePages;
+        bool streamPuts = false;
         for (int index = 1; index < args.Length; index++)
         {
             string argument = args[index];
+            if (argument == "--stream-put")
+            {
+                streamPuts = true;
+                continue;
+            }
             if (argument is not ("-o" or "--value-cache-bytes" or "--page-cache-pages"))
             {
                 Console.Error.WriteLine($"Argumento desconhecido: {argument}.");
@@ -59,8 +65,9 @@ public class Program
         {
             Engine.ConfigureCaches(valueCacheBytes, pageCachePages);
             using FileStream stream = OpenInput(inputFilePath);
-            using var input = new WorkloadLineReader(stream);
-            Request? request = ReadRequest(input, inputFilePath);
+            using var input = streamPuts ? null : new WorkloadLineReader(stream);
+            var streaming = streamPuts ? new StreamingWorkloadReader(stream.SafeFileHandle) : null;
+            Request? request = ReadRequest();
             if (request is not null)
                 PrepareOutput(inputFilePath, responseFilePath);
 
@@ -71,10 +78,25 @@ public class Program
             while (request is not null)
             {
                 Engine.AddRequest(request);
-                request = ReadRequest(input, inputFilePath);
+                request = ReadRequest();
             }
 
             Engine.ProcessQueue();
+
+            Request? ReadRequest()
+            {
+                try
+                {
+                    if (streaming is not null)
+                        return streaming.ReadRequest();
+                    WorkloadLine? line = input!.ReadLine();
+                    return line.HasValue ? ParseRequest(line.Value) : null;
+                }
+                catch (IOException exception)
+                {
+                    throw new WorkloadFileException($"Não foi possível ler o arquivo de entrada '{inputFilePath}'. {exception.Message}", exception);
+                }
+            }
         }
         catch (WorkloadFileException exception)
         {
@@ -114,19 +136,6 @@ public class Program
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             throw new WorkloadFileException($"Não foi possível abrir o arquivo de entrada '{path}'.", exception);
-        }
-    }
-
-    private static Request? ReadRequest(WorkloadLineReader input, string path)
-    {
-        try
-        {
-            WorkloadLine? line = input.ReadLine();
-            return line.HasValue ? ParseRequest(line.Value) : null;
-        }
-        catch (IOException exception)
-        {
-            throw new WorkloadFileException($"Não foi possível ler o arquivo de entrada '{path}'.", exception);
         }
     }
 

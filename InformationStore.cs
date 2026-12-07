@@ -15,6 +15,7 @@ internal sealed partial class InformationStore(PageStore pages, long cacheBytes)
     private bool dirty;
 
     internal delegate void ValueChunk(ReadOnlySpan<char> text);
+    internal delegate void FillPayload(Span<byte> payload);
 
     public bool IsAvailable { get; private set; }
     public long CacheBytes => cache.Capacity;
@@ -69,22 +70,36 @@ internal sealed partial class InformationStore(PageStore pages, long cacheBytes)
         finally { gate.Release(); }
     }
 
-    public async Task<ulong> WriteInformationAsync(ulong key, string value, bool overwrite, CancellationToken cancellationToken)
+    public Task<ulong> WriteInformationAsync(ulong key, string value, bool overwrite, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(value);
+        return WriteInformationAsync(key, overwrite, value, Encoding.UTF8.GetByteCount(value),
+            CreateTextPayloadReader(value), cancellationToken);
+    }
+
+    internal Task<ulong> WriteInformationAsync(ulong key, long byteLength, FillPayload fill, CancellationToken cancellationToken)
+        => WriteInformationAsync(key, true, null, byteLength, fill, cancellationToken);
+
+    private async Task<ulong> WriteInformationAsync(ulong key, bool overwrite, string? value,
+        long byteLength, FillPayload fill, CancellationToken cancellationToken)
+    {
+        int count = byteLength == 0 ? 1 : checked((int)((byteLength - 1) / PayloadSize + 1));
         await gate.WaitAsync(cancellationToken);
         try
         {
             bool exists = metadata.pageTable.TryGetValue(key, out ulong previous);
             if (exists && !overwrite)
                 throw new InvalidOperationException($"A informação com ID {key} já existe.");
-            UpdateCacheBeforeWrite(key, value);
+            if (value is null)
+                cache.Invalidate(key);
+            else
+                UpdateCacheBeforeWrite(key, value);
             try
             {
                 // Libera a cadeia anterior antes da alocação para permitir reaproveitamento imediato.
                 if (exists)
                     await DeleteStoredValueAsync(key, previous, cancellationToken);
-                return await WriteStoredValueAsync(key, value, cancellationToken);
+                return await WriteStoredValueAsync(key, byteLength, count, fill, cancellationToken);
             }
             catch
             {
@@ -178,20 +193,39 @@ internal sealed partial class InformationStore(PageStore pages, long cacheBytes)
             cache.Invalidate(key);
     }
 
-    private async Task<ulong> WriteStoredValueAsync(ulong key, string value, CancellationToken cancellationToken)
+    private static FillPayload CreateTextPayloadReader(string value)
     {
-        int remaining = Encoding.UTF8.GetByteCount(value);
-        int count = Math.Max(1, (int)(((long)remaining + PayloadSize - 1) / PayloadSize));
-        List<ulong> ids = AllocatePages(count);
-        dirty = true;
-
-        byte[] page = new byte[PageSize];
         const int chunkCharacters = 2048;
         byte[] encoded = new byte[Encoding.UTF8.GetMaxByteCount(chunkCharacters)];
         Encoder encoder = Encoding.UTF8.GetEncoder();
         int position = 0;
         int start = 0;
         int end = 0;
+        return payload =>
+        {
+            while (!payload.IsEmpty)
+            {
+                if (start == end)
+                {
+                    int chars = Math.Min(chunkCharacters, value.Length - position);
+                    end = encoder.GetBytes(value.AsSpan(position, chars), encoded, flush: position + chars == value.Length);
+                    position += chars;
+                    start = 0;
+                }
+                int copied = Math.Min(payload.Length, end - start);
+                encoded.AsSpan(start, copied).CopyTo(payload);
+                start += copied;
+                payload = payload[copied..];
+            }
+        };
+    }
+
+    private async Task<ulong> WriteStoredValueAsync(ulong key, long remaining, int count,
+        FillPayload fill, CancellationToken cancellationToken)
+    {
+        byte[] page = new byte[PageSize];
+        List<ulong> ids = AllocatePages(count);
+        dirty = true;
         int currentPage = 0;
         try
         {
@@ -200,28 +234,13 @@ internal sealed partial class InformationStore(PageStore pages, long cacheBytes)
                 Array.Clear(page);
                 ulong next = currentPage + 1 < ids.Count ? ids[currentPage + 1] : ids[currentPage];
                 new DataPageHeader(next, key, ids[0], (uint)currentPage, (uint)count).Write(page);
-                int inPage = Math.Min(remaining, PayloadSize);
-                int offset = DataPageHeader.Size;
+                int inPage = (int)Math.Min(remaining, PayloadSize);
+                fill(page.AsSpan(DataPageHeader.Size, inPage));
                 remaining -= inPage;
-                while (inPage > 0)
-                {
-                    if (start == end)
-                    {
-                        int chars = Math.Min(chunkCharacters, value.Length - position);
-                        end = encoder.GetBytes(value.AsSpan(position, chars), encoded, flush: position + chars == value.Length);
-                        position += chars;
-                        start = 0;
-                    }
-                    int copied = Math.Min(inPage, end - start);
-                    encoded.AsSpan(start, copied).CopyTo(page.AsSpan(offset, copied));
-                    start += copied;
-                    offset += copied;
-                    inPage -= copied;
-                }
                 await pages.WritePageAsync(ids[currentPage], page, cancellationToken);
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or OperationCanceledException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or OperationCanceledException or System.Text.Json.JsonException)
         {
             // Devolve as páginas intocadas e retira a marca ativa das que a escrita alcançou.
             // Se o disco continuar indisponível, VERIFY pode identificar as páginas restantes.
