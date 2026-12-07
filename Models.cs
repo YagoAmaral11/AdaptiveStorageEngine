@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Text;
 using System.Linq;
+using System.Text.Json.Serialization;
 
 namespace AdaptiveStorageEngine;
 
@@ -29,9 +30,9 @@ public record RemoveRequest(ulong id, OperationType op, ulong key) : Request(id,
 public record VerifyRequest(ulong id, OperationType op) : Request(id, op);
 public record ErroredRequest(ulong id, OperationType op, string error, string rawJson) : Request(id, op);
 
-public record SimpleResponse(ulong id, ResponseType response); // Usado nas respostas de Put e Remove
-public record GetResponse(ulong id, ResponseType response, string? value);
-public record ErorResponse(ulong id, ResponseType response, string error, string rawJson);
+public record SimpleResponse(ulong id, [property: JsonPropertyName("status")] ResponseType response);
+public record GetResponse(ulong id, [property: JsonPropertyName("status")] ResponseType response, string? value);
+public record ErorResponse(ulong id, [property: JsonPropertyName("status")] ResponseType response, string error, string rawJson);
 
 
 public struct Page

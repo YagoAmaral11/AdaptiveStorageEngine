@@ -131,7 +131,7 @@ public static class Engine
         {
             if (startedValue)
                 return;
-            json.WriteString("response", "ok");
+            json.WriteString("status", "ok");
             json.WritePropertyName("value");
             startedValue = true;
         }
@@ -168,7 +168,7 @@ public static class Engine
                 json.WriteStringValueSegment(ReadOnlySpan<char>.Empty, isFinalSegment: true);
             }
             else
-                json.WriteString("response", "not_found");
+                json.WriteString("status", "not_found");
             json.WriteEndObject();
             FlushSegment();
             try
