@@ -12,7 +12,7 @@
 * **Linguagem e versão:** C# (.NET SDK 10.0 / `net10.0`)
 * **Ambiente:** Linux com `bash`
 * **Dependências externas:** nenhuma (utiliza apenas a biblioteca padrão do .NET)
-* **Opcional para conferência dos testes:** Python 3 (`check_results.py`)
+* **Opcional para conferência dos testes:** Python (`check_results.py`)
 
 O script `run.sh` compila automaticamente o projeto na primeira execução usando o comando:
 
@@ -34,17 +34,17 @@ chmod +x run.sh
 ```bash
 # Teste 1: CRUD, bordas de uint64, UTF-8, sobrescrita, remoção e reinserção
 ./run.sh --data-dir /tmp/ed2_t1 --input tests/01_crud_bordas.jsonl --output /tmp/ed2_t1.out.jsonl
-python3 check_results.py tests/01_crud_bordas.expected.jsonl /tmp/ed2_t1.out.jsonl
+python check_results.py tests/01_crud_bordas.expected.jsonl /tmp/ed2_t1.out.jsonl
 
 # Teste 2: Valores multipágina (4.200 B), reuso de páginas e persistência entre processos
 ./run.sh --data-dir /tmp/ed2_t2 --input tests/02_multipagina_setup.jsonl --output /tmp/ed2_t2_setup.out.jsonl
-python3 check_results.py tests/02_multipagina_setup.expected.jsonl /tmp/ed2_t2_setup.out.jsonl
+python check_results.py tests/02_multipagina_setup.expected.jsonl /tmp/ed2_t2_setup.out.jsonl
 ./run.sh --data-dir /tmp/ed2_t2 --input tests/02_multipagina_restart.jsonl --output /tmp/ed2_t2_restart.out.jsonl
 python3 check_results.py tests/02_multipagina_restart.expected.jsonl /tmp/ed2_t2_restart.out.jsonl
 
 # Teste 3: Erros explícitos do protocolo e linhas em branco
 ./run.sh --data-dir /tmp/ed2_t3 --input tests/03_erros_protocolo.jsonl --output /tmp/ed2_t3.out.jsonl
-python3 check_results.py tests/03_erros_protocolo.expected.jsonl /tmp/ed2_t3.out.jsonl
+python check_results.py tests/03_erros_protocolo.expected.jsonl /tmp/ed2_t3.out.jsonl
 ```
 
 ## Formato dos arquivos persistentes (`database.dat`)
