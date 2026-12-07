@@ -40,7 +40,7 @@ python check_results.py tests/01_crud_bordas.expected.jsonl /tmp/ed2_t1.out.json
 ./run.sh --data-dir /tmp/ed2_t2 --input tests/02_multipagina_setup.jsonl --output /tmp/ed2_t2_setup.out.jsonl
 python check_results.py tests/02_multipagina_setup.expected.jsonl /tmp/ed2_t2_setup.out.jsonl
 ./run.sh --data-dir /tmp/ed2_t2 --input tests/02_multipagina_restart.jsonl --output /tmp/ed2_t2_restart.out.jsonl
-python3 check_results.py tests/02_multipagina_restart.expected.jsonl /tmp/ed2_t2_restart.out.jsonl
+python check_results.py tests/02_multipagina_restart.expected.jsonl /tmp/ed2_t2_restart.out.jsonl
 
 # Teste 3: Erros explícitos do protocolo e linhas em branco
 ./run.sh --data-dir /tmp/ed2_t3 --input tests/03_erros_protocolo.jsonl --output /tmp/ed2_t3.out.jsonl
