@@ -5,6 +5,36 @@ using System.Text.Json.Serialization;
 
 namespace AdaptiveStorageEngine;
 
+/*
+ *  POSSÍVEIS MELHORIAS: 
+ *  1. Transformar a tabela das páginas em uma árvore digital binária, com cache LFU de 1MiB em memória.
+ *      Para isso, essa árvore seria armazenada entre várias páginas no próprio arquivo database.data. Cada nó teria um tamanho fixo, e armazenaria
+ *      os: dois ponteiros para os nós seguintes dado o próximo bit da chave (1 bit para '0' ou '1' e 32 ou 64 bits para o índice do próximo nó) e 64 bits para o ponteiro
+ *      da primeira página do valor buscado. O último ponteiro é preenchido somente nos nós folhas da árvore, quando aquela chave está salva na engine. Caso contrário, é apenas
+ *      padding. Cada nó é identificado por um número de uint de 64 bits, que representa a posição do nó na sequência. Os nós estão sempre armazenadas em ordem de seu identificador.
+ *      As páginas da tabela de páginas tem um ponteiro para a próxima página da tabela em seu cabeçalho, para quando a tabela cresce além de uma única página, além da quantia de nós
+ *      atualmente na tabela (preenchido só na primeira página, nas outras é um padding existe)
+ *      Os nós nunca são removidos da tabela de páginas, apenas os ponteiros para as páginas nos nó folha, quando um registro é removido da engine. 
+ *      Então, ao buscar uma informação na engine, bastaria olhar primeiro a cache da tabela de páginas em memória, e em caso de miss, 
+ *      a árvore digital é consultada no armazenamento secundário, primeiro olhando a raiz e caminhando na árvore, utilizando o índice dos próximos nós para calcular em qual página
+ *      e em qual offset o próximo nó deve ser buscado. É possível realizar isso dado a estrutura das páginas da tabela ser conhecida, tanto o tamanho dela quanto os nós serem ordenadados,
+ *      assim como o tamanho individual de cada nó. Com isso, ao escrever um novo registro, se adiciona ele à cache (se houver espaço) e, se não houver um caminho ainda de nós na árvore,
+ *      cria ele, apontando para uma nova página ou uma página da tabela de tombstones. Ao remover um antigo registro, atualiza-se a cache (se ele estiver na cache), e remove-se o 
+ *      ponteiro para a página da informação no nó folha do caminho do identificador 
+ *      
+ *  2. Fazer divisão de uma página para vários registros, diminuindo a fragmentação interna. 
+ *      Para isso, fazer com que páginas não ocupadas totalmente tenham uma pequena tabela própria de divisão de dados,
+ *      mantendo quais chaves estão nessa página, quais são os offsets para cada uma dessas chaves 
+ * 
+ *  3. Salvar na página 0, a página de metadados da engine, a lista (stack) das últimas operações que estão sendo realizadas na engine. Em caso de encerramento abrupto, a engine 
+ *      consegue visualizar as últimas operações que fez e revertê-las para evitar corrupção dos dados da database. Essas operações são salvas em um union, que guarda o tipo de
+ *      operação e os dados relacionados a operação que a engine estava realizando. A lista das operações é como uma stack, e elas são guardadas em sequência. É guardado também um
+ *      inteiro de 32 bits no início dos blocos das operações indicando a quantia de operações. Quando uma operação é finalizada, o bloco daquela operação é zerado e 
+ *      a quantia de operações é diminuída. É possível guardar também no cabeçalho qual era a linha de execução e qual o workload que estava sendo executado para aquelas
+ *      operações.
+ * 
+ */
+
 public static class Engine
 {
     public const string DatabaseFileName = "database.dat";
