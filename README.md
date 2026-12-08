@@ -1,7 +1,11 @@
 # Adaptive Storage Engine — Estrutura de Dados II
 
-**Repositório:** [https://github.com/YagoAmaral11/AdaptiveStorageEngine/](https://github.com/YagoAmaral11/AdaptiveStorageEngine/)
-**Arquivos completos (Google Drive):** [https://drive.google.com/drive/folders/1cX-LTOaKjpEQrkh89NSkupg4A9e5Jmrf?usp=sharing](https://drive.google.com/drive/folders/1cX-LTOaKjpEQrkh89NSkupg4A9e5Jmrf?usp=sharing)
+* **Repositório (GitHub):** [https://github.com/YagoAmaral11/AdaptiveStorageEngine/](https://github.com/YagoAmaral11/AdaptiveStorageEngine/)
+* **Arquivos completos (Google Drive):** [https://drive.google.com/drive/folders/1cX-LTOaKjpEQrkh89NSkupg4A9e5Jmrf?usp=sharing](https://drive.google.com/drive/folders/1cX-LTOaKjpEQrkh89NSkupg4A9e5Jmrf?usp=sharing)
+* **Vídeo — Apresentação do trabalho:** [https://youtu.be/sD_EvuzHfi8](https://youtu.be/sD_EvuzHfi8)
+* **Vídeo — Testes do código:** [https://youtu.be/xxVyDfSk_48](https://youtu.be/xxVyDfSk_48)
+
+> **Obs.:** Além do vídeo apresentando o trabalho com slides, fizemos um vídeo adicional executando a engine com workloads pesados para testar o desempenho e o uso de memória do projeto, além de analisar a arquitetura do arquivo `database.dat`, inspecionando os bytes gravados de acordo com um workload.
 
 ## Integrantes
 
