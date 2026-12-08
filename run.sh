@@ -69,26 +69,24 @@ fi
 mkdir -p "$ABS_DATA_DIR"
 mkdir -p "$(dirname "$ABS_OUTPUT")"
 
-CSPROJ="$(find "$SCRIPT_DIR/src" -maxdepth 2 -name '*.csproj' | head -n 1)"
-if [[ -z "$CSPROJ" ]]; then
-    echo "Erro: nenhum arquivo .csproj encontrado em '$SCRIPT_DIR/src'." >&2
+CSPROJ="$SCRIPT_DIR/AdaptiveStorageEngine.csproj"
+if [[ ! -f "$CSPROJ" ]]; then
+    echo "Erro: arquivo de projeto não encontrado: $CSPROJ." >&2
     exit 1
 fi
 
 BUILD_DIR="$SCRIPT_DIR/.build"
-RUNTIME_CONFIG="$(find "$BUILD_DIR" -maxdepth 1 -name '*.runtimeconfig.json' 2>/dev/null | head -n 1 || true)"
+APP_DLL="$BUILD_DIR/AdaptiveStorageEngine.dll"
+RUNTIME_CONFIG="$BUILD_DIR/AdaptiveStorageEngine.runtimeconfig.json"
 
-if [[ -z "$RUNTIME_CONFIG" ]]; then
+if [[ ! -f "$APP_DLL" || ! -f "$RUNTIME_CONFIG" ]]; then
     dotnet build "$CSPROJ" -c Release -o "$BUILD_DIR" --nologo -v quiet >&2
-    RUNTIME_CONFIG="$(find "$BUILD_DIR" -maxdepth 1 -name '*.runtimeconfig.json' | head -n 1)"
 fi
 
-if [[ -z "$RUNTIME_CONFIG" ]]; then
+if [[ ! -f "$APP_DLL" || ! -f "$RUNTIME_CONFIG" ]]; then
     echo "Erro: não foi possível localizar o binário compilado em '$BUILD_DIR'." >&2
     exit 1
 fi
-
-APP_DLL="${RUNTIME_CONFIG%.runtimeconfig.json}.dll"
 
 # Compatibilidade caso você teste localmente no Git Bash do Windows
 if command -v cygpath >/dev/null 2>&1; then

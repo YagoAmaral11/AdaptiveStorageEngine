@@ -18,7 +18,7 @@
 O script `run.sh` compila automaticamente o projeto na primeira execução usando o comando:
 
 ```bash
-dotnet build src/AdaptiveStorageEngine.csproj -c Release -o .build
+dotnet build AdaptiveStorageEngine.csproj -c Release -o .build
 ```
 
 Nas execuções seguintes, reutiliza os binários compilados em `.build/` e executa o motor com `dotnet` apontando o diretório de trabalho para `--data-dir` (com `--stream-put` habilitado).
