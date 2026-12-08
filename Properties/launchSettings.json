@@ -9,7 +9,7 @@
     },
     "Exec Test.jsonl -o output.jsonl": {
       "commandName": "Project",
-      "commandLineArgs": "test.jsonl -o output.jsonl"
+      "commandLineArgs": "persistence-setup.jsonl -o setup-results.jsonl"
     }
   }
 }

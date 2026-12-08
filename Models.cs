@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Text;
 using System.Linq;
+using System.Text.Json.Serialization;
 
 namespace AdaptiveStorageEngine;
 
@@ -11,8 +12,8 @@ public enum OperationType
     put,
     get,
     delete,
-    scan,
-    error
+    error = 4,
+    verify = 5
 }
 
 public enum ResponseType
@@ -26,14 +27,16 @@ public record Request(ulong id, OperationType op);
 public record PutRequest(ulong id, OperationType op, ulong key, string value) : Request(id, op);
 public record GetRequest(ulong id, OperationType op, ulong key) : Request(id, op);
 public record RemoveRequest(ulong id, OperationType op, ulong key) : Request(id, op);
-public record ScanRequest(ulong id, OperationType op, ulong start, ulong end) : Request(id, op);
+public record VerifyRequest(ulong id, OperationType op) : Request(id, op);
 public record ErroredRequest(ulong id, OperationType op, string error, string rawJson) : Request(id, op);
 
-public record SimpleResponse(ulong id, ResponseType response); // Usado nas respostas de Put e Remove
-public record GetResponse(ulong id, ResponseType response, string? value);
-public record ErorResponse(ulong id, ResponseType response, string error, string rawJson);
-// TODO: Scan Request
-
+public record SimpleResponse(ulong id, [property: JsonPropertyName("status")] ResponseType response);
+public record GetResponse(ulong id, [property: JsonPropertyName("status")] ResponseType response, string? value);
+public record ErorResponse(
+    ulong id,
+    [property: JsonPropertyName("status")] ResponseType response,
+    [property: JsonPropertyName("message")] string error,
+    [property: JsonIgnore] string rawJson);
 
 public struct Page
 {
@@ -57,9 +60,21 @@ public class Metadata
     public ulong tombstoneTablePageId; // o ponteiro para a primeira página da tombstoneTable
     public uint tombstoneTableSize; // quantidade de IDs na tombstoneTable
 
+    // OBS: Esses membros abaixo NÃO ESTÃO na página de metadados da .db, e são construídos em memória
     public Dictionary<ulong, ulong> pageTable = new Dictionary<ulong, ulong>(); // A tabela de páginas; O ID do elemento guardado aponta para o ID da primeira página desse elemento    
     public List<ulong> tombstoneTable = new List<ulong>(); // IDs das páginas que podem ser reutilizadas.
     public FreePageIntervalIndex freePageIntervals = new FreePageIntervalIndex();
+
+    internal void MarkPageFree(ulong pageId)
+    {
+        int index = tombstoneTable.BinarySearch(pageId);
+        if (index < 0)
+        {
+            tombstoneTable.Insert(~index, pageId);
+            tombstoneTableSize++;
+            freePageIntervals.AddPage(pageId);
+        }
+    }
 
     /// <summary>
     /// Tamanho, em bytes, do header da página de metadata.
@@ -138,6 +153,27 @@ public sealed class FreePageIntervalIndex
         Clear();
         foreach (ulong pageId in pageIds.OrderBy(id => id))
             AddPage(pageId);
+    }
+
+    internal void RebuildSorted(List<ulong> pageIds)
+    {
+        Clear();
+        if (pageIds.Count == 0)
+            return;
+
+        ulong first = pageIds[0];
+        ulong last = first;
+        for (int index = 1; index < pageIds.Count; index++)
+        {
+            ulong current = pageIds[index];
+            if (current > last + 1)
+            {
+                intervals.Add(new FreePageInterval(first, last - first + 1));
+                first = current;
+            }
+            last = current;
+        }
+        intervals.Add(new FreePageInterval(first, last - first + 1));
     }
 
     /// <summary>Obtém o primeiro intervalo que comporta a quantidade solicitada.</summary>
