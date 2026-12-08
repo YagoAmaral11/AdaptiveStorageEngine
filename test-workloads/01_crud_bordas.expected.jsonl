@@ -1,0 +1,17 @@
+{"id":1,"status":"ok"}
+{"id":2,"status":"ok"}
+{"id":3,"status":"ok"}
+{"id":4,"status":"ok"}
+{"id":5,"status":"ok","value":"chave-minima"}
+{"id":6,"status":"ok","value":"chave-maxima-uint64"}
+{"id":7,"status":"ok","value":""}
+{"id":8,"status":"ok","value":"acentuação UTF-8: áéíóú ç ãõ | \"aspas\" e quebra\nlinha"}
+{"id":9,"status":"ok"}
+{"id":10,"status":"ok","value":"valor-sobrescrito"}
+{"id":11,"status":"ok"}
+{"id":12,"status":"not_found"}
+{"id":13,"status":"ok"}
+{"id":14,"status":"not_found"}
+{"id":15,"status":"ok"}
+{"id":16,"status":"ok","value":"reinserido-apos-delete"}
+{"id":17,"status":"ok"}

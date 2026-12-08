@@ -1,0 +1,7 @@
+{"id":8,"op":"get","key":100}
+{"id":9,"op":"get","key":200}
+{"id":10,"op":"delete","key":200}
+{"id":11,"op":"get","key":200}
+{"id":12,"op":"put","key":200,"value":"reinserido-apos-restart"}
+{"id":13,"op":"get","key":200}
+{"id":14,"op":"verify"}

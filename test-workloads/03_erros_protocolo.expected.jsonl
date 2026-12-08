@@ -1,0 +1,6 @@
+{"id":1,"status":"error","message":"Operação desconhecida: invalida."}
+{"id":2,"status":"error","message":"O campo 'key' deve ser um inteiro sem sinal de 64 bits."}
+{"id":3,"status":"error","message":"O campo 'value' do PUT deve ser uma string JSON."}
+{"id":4,"status":"ok"}
+{"id":5,"status":"ok","value":"apos-erros"}
+{"id":6,"status":"ok"}
